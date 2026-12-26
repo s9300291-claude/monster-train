@@ -116,6 +116,72 @@ T('localStorage 寫入失敗不會讓程式當掉',function(){
 });
 T('localStorage 內容損毀時讀成空陣列',function(){localStorage.setItem(LOCAL_KEY,'{壞掉');var r=loadLocal();localStorage.removeItem(LOCAL_KEY);return eq(r,[]);});
 
+/* ───────── 結構化輸入（動作｜器材｜次數｜組數｜重量） ───────── */
+T('結構化輸入：組成與原始筆記相同的寫法',function(){
+  return eq([
+    buildExLine('傳統硬舉','槓鈴','5','3','60 92 92'),
+    buildExLine('肩推','槓鈴','8','3','25, 30, 32.5'),
+    buildExLine('反式划船','槓鈴','20','',''),
+    buildExLine('伏地挺身','徒手','10','3',''),
+    buildExLine('六角槓硬舉','六角槓','5','3','100'),
+    buildExLine('臥推','','5','','60'),
+    buildExLine('','槓鈴','5','3','60')
+  ],['傳統硬舉槓鈴5*3 60 92 92','肩推槓鈴8*3 25 30 32.5','反式划船槓鈴20','伏地挺身10*3','六角槓硬舉5*3 100','臥推5*1 60','']);
+});
+T('結構化輸入：訓練量＝次數×每組重量，重量比組數少時沿用最後一個',function(){
+  return eq([exRowVolume('5','3','60 92 92'),exRowVolume('5','3','100'),exRowVolume('12','3','20'),exRowVolume('10','3',''),exRowVolume('','3','50')],
+            [5*(60+92+92),1500,720,0,0]);
+});
+T('結構化輸入：一般寫法的訓練量與原本解析一致',function(){
+  var line=buildExLine('傳統硬舉','槓鈴','5','3','60 92 92');
+  return eq(sessionVolumeJS(line),exRowVolume('5','3','60 92 92'));
+});
+T('上次紀錄拆解：5*3 60 92 92 → 次數 5、組數 3、重量 60 92 92；複雜寫法不套用',function(){
+  return eq([parseExNums('傳統硬舉槓鈴5*3 60 92 92'),parseExNums('反式划船槓鈴20'),parseExNums('傳統硬舉槓鈴5*3*3*3 60 80 90 95')],
+            [{reps:'5',sets:'3',wts:'60 92 92'},{reps:'20',sets:'',wts:''},null]);
+});
+
+/* ───────── 動作分析 ───────── */
+T('動作名稱：去掉數字、備註與負重器材，「槓鈴肩推」「肩推槓鈴」視為同一個',function(){
+  return eq([exName('肩推槓鈴8*3 25 30'),exName('槓鈴肩推 5*3 30'),exName('傳統硬舉槓鈴5*3 60（背打直'),exName('六角槓硬舉 5*3 100'),exName('30 *5 40*5')],
+            ['肩推','肩推','傳統硬舉','六角槓硬舉','']);
+});
+T('動作分類：推／拉／蹲／髖鉸鏈／轉／走／核心',function(){
+  var f=function(l){return classifyEx(l).pattern;};
+  return eq([f('肩推槓鈴8*3 25'),f('伏地挺身10'),f('彈力帶划船12*3'),f('美軍引體向上5*3'),f('低背蹲槓鈴5*3 60'),f('後腳抬高蹲8*2'),
+             f('RDL槓鈴8*3 50'),f('相撲硬舉槓鈴5*3 80'),f('彈力帶腹前推 左右*10'),f('高跪側旋10'),f('單邊負重行走壺鈴 16'),f('蜥蜴爬2'),
+             f('雪橇趴推 4趟'),f('平板支撐 30秒'),f('死蟲10')],
+            ['推','推','拉','拉','蹲','蹲','髖鉸鏈','髖鉸鏈','轉','轉','走','走','推','核心','核心']);
+});
+T('部位：推拉→上肢、蹲髖→下肢、推雪橇→下肢、轉→核心',function(){
+  var f=function(l){return classifyEx(l).part;};
+  return eq([f('肩推槓鈴8*3 25'),f('划船槓鈴8*3'),f('低背蹲槓鈴5*3'),f('雪橇趴推'),f('風車壺鈴')],['上肢','上肢','下肢','下肢','核心']);
+});
+T('器材判斷：槓鈴（含低背槓）／六角槓不算槓鈴／槓片／壺鈴＋板凳／沒寫＝徒手',function(){
+  var f=function(l){return classifyEx(l).equip;};
+  return eq([f('低背蹲槓鈴5*3'),f('箱上低背槓蹲 5*3 60'),f('六角槓硬舉 5*3 100'),f('仰臥拉舉槓片 10'),f('板凳單手划船壺鈴 10*3 16'),f('伏地挺身10'),f('握把蹲SSB 5*3 75')],
+            [['槓鈴'],['槓鈴','板凳／跳箱'],['六角槓'],['槓片'],['壺鈴','板凳／跳箱'],['徒手'],['SSB安全槓']]);
+});
+T('熱身判斷與卡片灰字一致：沒有「次數*組數」＝熱身／輔助',function(){
+  return eq([classifyEx('毛蟲 *10').warm,classifyEx('傳統硬舉5*3 60').warm,classifyEx('反式划船槓鈴20').warm],[true,false,true]);
+});
+T('動作分析：239 筆歷史紀錄未歸類的動作 < 5%，且總數與逐行計算一致',function(){
+  var A=analyzeSessions(ALL_SESSIONS,{year:'all',type:'all'}),n=0;
+  ALL_SESSIONS.forEach(function(s){s.content.split('｜').forEach(function(l){if(isExerciseLine(l.trim()))n++;});});
+  var sum=0;for(var k in A.pattern)sum+=A.pattern[k];
+  var other=(A.pattern['其他']||0)/A.lines;
+  return (A.lines===n&&sum===n&&A.warm+A.main===n&&A.sessions===ALL_SESSIONS.length&&other<0.05)?true:JSON.stringify({lines:A.lines,n:n,sum:sum,other:other,sessions:A.sessions});
+});
+T('動作分析：年份與「只看主訓練」篩選',function(){
+  var all=analyzeSessions(ALL_SESSIONS,{year:'all',type:'all'}),y=analyzeSessions(ALL_SESSIONS,{year:'2026',type:'all'}),m=analyzeSessions(ALL_SESSIONS,{year:'all',type:'main'});
+  var n26=ALL_SESSIONS.filter(function(s){return s.year===2026;}).length;
+  return eq([y.sessions,m.warm,m.main,m.lines],[n26,0,all.main,all.main]);
+});
+T('動作分析：動作名稱是「constructor」之類也不會出錯',function(){
+  var A=analyzeSessions([{year:2027,full_date:'2027/01/01',content:'constructor 5*3 10 ｜ __proto__ 3'}],{year:'all',type:'all'});
+  return eq([A.lines,A.names['constructor'].n,A.names['__proto__'].n],[2,1,1]);
+});
+
 /* ───────── 雲端同步（假 Supabase） ───────── */
 function MockDB(){this.rows=[];this.seq=0;this.failInsert=false;this.failDelete=false;this.failSelect=false;this.calls={select:0,insert:0,delete:0};}
 MockDB.prototype.client=function(){var db=this;return {from:function(){return new MQ(db);}};};
