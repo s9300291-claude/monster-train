@@ -3,7 +3,7 @@
    - 其他靜態檔（圖示、函式庫）：快取優先，背景更新
    - Supabase 資料 API：一律不經快取
    改版時把 VERSION 加 1，舊快取會自動清掉。 */
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = 'monster-train-' + VERSION;
 const SHELL = [
   './',
