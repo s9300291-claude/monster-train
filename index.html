@@ -12,7 +12,6 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <!-- 外部函式庫：釘選確切版本 + SRI 完整性驗證（防 CDN 竄改／自動升級造成故障） -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="config.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -1313,26 +1312,61 @@ function setSync(state,text){
 }
 
 /* ============================================================
-   Supabase 雲端
+   雲端：Google 試算表（透過 Apps Script 網頁應用程式，程式在 gas/Code.gs）
    - 所有雲端作業排進同一個佇列「一次一件」，避免同時拉取／上傳造成重複寫入
-   - 雲端資料一律先檢查格式再顯示（任何持有公開金鑰的人都能寫入，不能直接信任）
+   - 網址是公開的，所以要「同步密碼」：每台裝置輸入一次，存在這台裝置
+   - 雲端資料一律先檢查格式再顯示，不能直接信任
+   （2026-12 從 Supabase 換過來：Supabase 免費專案放著不用會被暫停）
    ============================================================ */
-var SB=null,CLOUD_ON=false,SB_TABLE='sessions',MAX_CONTENT=5000;
+var CLOUD_ON=false,MAX_CONTENT=5000;
+var PASS_KEY='monster_v1_pass',BACKEND_KEY='monster_v1_backend';
 var __cloudQ=Promise.resolve(),__pullQueued=false,__lastPull=0;
-function cloudConfigured(){var c=window.MONSTER_CONFIG||{};return !!(c.SUPABASE_URL&&c.SUPABASE_ANON_KEY);}
+function cloudConfigured(){
+  var c=window.MONSTER_CONFIG||{};
+  return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(String(c.GAS_URL||''));
+}
 function cloudEnqueue(fn){
   __cloudQ=__cloudQ.then(function(){return fn();}).catch(function(e){console.warn('雲端作業失敗',e);});
   return __cloudQ;
 }
 function cloudInit(){
   if(!cloudConfigured()){CLOUD_ON=false;setSync('local','本機模式');return;}
-  if(typeof supabase==='undefined'||!supabase.createClient){CLOUD_ON=false;setSync('err','雲端元件未載入（離線？）');return;}
-  try{
-    var cfg=window.MONSTER_CONFIG;
-    /* 不使用登入功能：關閉 session 儲存與 token 自動更新，省下不必要的計時器與儲存 */
-    SB=supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
-    CLOUD_ON=true;setSync('busy','連線中…');
-  }catch(e){CLOUD_ON=false;setSync('err','雲端設定有誤');}
+  CLOUD_ON=true;migrateBackend();setSync('busy','連線中…');
+}
+/* 換了雲端（例如 Supabase → Google 試算表）：本機紀錄全部改成「未同步」，下次同步整批上傳到新的雲端
+   （伺服器遇到同一天同內容會略過，多台裝置都上傳也不會重複） */
+function migrateBackend(){
+  var id='gas:'+window.MONSTER_CONFIG.GAS_URL,old=null;
+  try{old=localStorage.getItem(BACKEND_KEY);}catch(e){}
+  if(old===id)return;
+  var cache=loadLocal();
+  if(cache.length){cache.forEach(function(r){r._synced=false;delete r._id;});saveLocal(cache);}
+  saveJSON(TOMB_KEY,[]);     /* 舊雲端的待刪除清單對新雲端沒有意義 */
+  try{localStorage.setItem(BACKEND_KEY,id);}catch(e){}
+}
+function getSyncPass(){try{return localStorage.getItem(PASS_KEY)||'';}catch(e){return '';}}
+function needPassError(code){var e=new Error('需要同步密碼');e.needPass=true;e.code=code||'NO_PASS';return e;}
+/* 呼叫雲端；用 text/plain 送 JSON，瀏覽器不會先送跨網域預檢（Apps Script 不支援預檢） */
+async function cloudApi(action,payload){
+  var pass=getSyncPass();
+  if(!pass)throw needPassError();
+  var body={action:action,pass:pass};
+  for(var k in (payload||{}))body[k]=payload[k];
+  var res=await fetch(window.MONSTER_CONFIG.GAS_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)});
+  if(!res.ok)throw new Error('HTTP '+res.status);
+  var j=await res.json();
+  if(j&&(j.error==='BAD_PASS'||j.error==='PASS_TOO_SHORT')){
+    try{localStorage.removeItem(PASS_KEY);}catch(e){}   /* 錯的密碼不留著，下次點狀態燈重新輸入 */
+    throw needPassError(j.error);
+  }
+  if(j&&j.error==='LOCKED'){var e2=new Error('密碼錯太多次，請 15 分鐘後再試');e2.locked=true;throw e2;}
+  if(!j||j.error)throw new Error((j&&j.error)||'雲端回應異常');
+  return j;
+}
+function syncErrText(e,fallback){
+  if(e&&e.needPass)return e.code==='BAD_PASS'?'密碼不對，點這裡重新輸入':e.code==='PASS_TOO_SHORT'?'密碼至少 4 個字，點這裡重新輸入':'點這裡輸入同步密碼';
+  if(e&&e.locked)return e.message;
+  return fallback;
 }
 /* 雲端資料列 → 安全的紀錄物件；格式不符回傳 null */
 function sanitizeRow(r){
@@ -1349,24 +1383,15 @@ function markSyncedCard(k){
   var d=card.querySelector('.card-date');
   if(d && !d.querySelector('.cloud-badge'))d.insertAdjacentHTML('beforeend','<span class="cloud-badge" title="已同步到雲端">☁︎</span>');
 }
-/* 分頁抓全部（Supabase 單次預設上限 1000 筆，不分頁會漏資料） */
 async function fetchAllRows(){
-  var all=[],from=0,PAGE=1000;
-  for(;;){
-    var res=await SB.from(SB_TABLE).select('id,year,date,full_date,content,volume').order('id',{ascending:true}).range(from,from+PAGE-1);
-    if(res.error)throw res.error;
-    var rows=res.data||[];all=all.concat(rows);
-    if(rows.length<PAGE||from>=50000)break;
-    from+=PAGE;
-  }
-  return all;
+  var j=await cloudApi('list',{});
+  return Array.isArray(j.rows)?j.rows:[];
 }
-/* 上傳多筆（一次 API 呼叫），成功後標記已同步（須在佇列內呼叫） */
+/* 上傳多筆（一次呼叫），成功後標記已同步（須在佇列內呼叫） */
 async function pushRecs(recs){
   if(!recs.length)return;
-  var res=await SB.from(SB_TABLE).insert(recs.map(publicRec)).select('id,full_date,content');
-  if(res.error)throw res.error;
-  var ids={};(res.data||[]).forEach(function(r){ids[recKey(r)]=r.id;});
+  var j=await cloudApi('insert',{rows:recs.map(publicRec)});
+  var ids={};(j.rows||[]).forEach(function(r){ids[recKey(r)]=r.id;});
   var cache=loadLocal();
   cache.forEach(function(r){var k=recKey(r);if(k in ids){r._synced=true;r._id=ids[k];}});
   saveLocal(cache);
@@ -1381,21 +1406,18 @@ function cloudPushBatch(list){
     if(!recs.length)return;
     setSync('busy','上傳中…');
     try{await pushRecs(recs);setSync('on','已同步');}
-    catch(e){console.warn('雲端寫入失敗',e);setSync('err','未同步：恢復連線後自動上傳');}
+    catch(e){console.warn('雲端寫入失敗',e);setSync('err',syncErrText(e,'未同步：恢復連線後自動上傳'));}
   });
 }
-/* 把「待刪除」送到雲端；成功的才移除（須在佇列內呼叫） */
+/* 把「待刪除」整批送到雲端；成功的才移除（須在佇列內呼叫） */
 async function flushTombstones(){
   if(!CLOUD_ON)return;
   var t=loadJSON(TOMB_KEY);if(!t.length)return;
   var done={};
-  for(var i=0;i<t.length;i++){
-    try{
-      var res=await SB.from(SB_TABLE).delete().eq('full_date',t[i].full_date).eq('content',t[i].content);
-      if(res.error)throw res.error;
-      done[recKey(t[i])]=1;
-    }catch(e){console.warn('雲端刪除失敗（稍後重試）',e);}
-  }
+  try{
+    var j=await cloudApi('delete',{items:t.map(function(x){return {full_date:x.full_date,content:x.content};})});
+    (j.done||[]).forEach(function(k){done[k]=1;});
+  }catch(e){console.warn('雲端刪除失敗（稍後重試）',e);}
   /* 重新讀取再過濾：處理期間新增的待刪除不會被覆蓋掉 */
   saveJSON(TOMB_KEY,loadJSON(TOMB_KEY).filter(function(x){return !done[recKey(x)];}));
 }
@@ -1438,13 +1460,20 @@ function cloudPull(){
       var toPush=cache.filter(function(r){return !r._synced&&!rowKeys[recKey(r)];});
       if(toPush.length)await pushRecs(toPush);
       setSync('on','已同步 '+(good+toPush.length)+' 筆');
-    }catch(e){console.warn('同步失敗',e);setSync('err','同步失敗（暫用本機資料）');}
+    }catch(e){console.warn('同步失敗',e);setSync('err',syncErrText(e,'同步失敗（暫用本機資料）'));}
   });
 }
 function cloudResync(){
-  if(CLOUD_ON){cloudPull();return;}
-  if(cloudConfigured())showToast('雲端元件未載入，請連上網路後重新開啟 App');
-  else showToast('目前為本機模式，未設定雲端同步');
+  if(!CLOUD_ON){showToast('目前為本機模式，未設定雲端同步');return;}
+  if(!getSyncPass()){askSyncPass();return;}
+  cloudPull();
+}
+function askSyncPass(){
+  var p=prompt('請輸入同步密碼\n（每台裝置輸入一次就好；第一次設定時，你輸入的就會成為密碼，至少 4 個字）');
+  if(p==null)return;
+  p=String(p).trim();if(!p)return;
+  try{localStorage.setItem(PASS_KEY,p);}catch(e){}
+  cloudPull();
 }
 
 /* ── 匯入（CSV / JSON） ── */

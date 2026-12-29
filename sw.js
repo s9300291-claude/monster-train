@@ -1,9 +1,9 @@
 /* 怪獸訓練紀錄 — Service Worker（離線可用 + 可安裝）
    - 網頁本身（HTML / config.js）：網路優先 → 有新版一打開就是新版；離線時改用快取
    - 其他靜態檔（圖示、函式庫）：快取優先，背景更新
-   - Supabase 資料 API：一律不經快取
+   - 雲端資料（Google Apps Script）：一律不經快取
    改版時把 VERSION 加 1，舊快取會自動清掉。 */
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'monster-train-' + VERSION;
 const SHELL = [
   './',
@@ -13,8 +13,7 @@ const SHELL = [
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
-  'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js',
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js'
+  'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js'
 ];
 
 self.addEventListener('install', e => {
@@ -28,7 +27,8 @@ self.addEventListener('activate', e => {
   );
 });
 
-function isSupabase(url) { return url.hostname.endsWith('.supabase.co'); }
+/* 雲端資料（Apps Script 及其轉址網域）不要被快取，否則會看到舊資料 */
+function isCloudApi(url) { return /(^|\.)script\.google\.com$|(^|\.)googleusercontent\.com$|\.supabase\.co$/.test(url.hostname); }
 
 function putInCache(req, res) {
   if (res && res.ok && (res.type === 'basic' || res.type === 'cors')) {
@@ -42,7 +42,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (isSupabase(url)) return;
+  if (isCloudApi(url)) return;
 
   const sameOrigin = url.origin === self.location.origin;
   const isPage = req.mode === 'navigate' || (sameOrigin && /\/(index\.html)?$|config\.js$/.test(url.pathname));

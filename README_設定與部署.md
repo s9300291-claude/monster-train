@@ -10,63 +10,45 @@
 | 檔案 | 用途 | 要不要改 |
 |---|---|---|
 | `index.html` | 主程式 | ❌ 不用改 |
-| `config.js` | **雲端同步的設定（要填 2 個值）** | ✅ 要改 |
+| `config.js` | **雲端同步的設定（填 1 個網址）** | ✅ 要改 |
 | `manifest.webmanifest` / `sw.js` | 讓它能「安裝成 App」、可離線 | ❌ 不用改 |
 | `icon-*.png` | App 圖示 | ❌ 不用改 |
-| `.github/workflows/keepalive.yml` | 每 3 天自動「戳」一下雲端資料庫，避免免費專案被暫停（見下方「雲端保活」） | ❌ 不用改 |
+| `gas/Code.gs` | 放在 Google 試算表裡的雲端程式（Apps Script） | ❌ 不用改 |
 
 > 即使**完全不設定雲端**，直接用也可以——只是紀錄只會存在「當下這台裝置」（畫面右上角會顯示「本機模式」）。
 > 要做到跨裝置同步，請完成下面 **步驟 1 + 步驟 2**。
 
 ---
 
-## ✅ 步驟 1：建立免費雲端資料庫（Supabase，約 5 分鐘）
+## ✅ 步驟 1：在 Google 雲端硬碟建立試算表＋雲端程式（約 5 分鐘）
 
-1. 到 <https://supabase.com> → 點 **Start your project** → 用 Google 或 Email 註冊（免費）。
-2. 點 **New project**：
-   - Name：隨意（例如 `monster-train`）
-   - Database Password：自己設一組（記下來即可，平常用不到）
-   - Region：選 **Northeast Asia (Tokyo)** 之類離台灣近的
-   - 按 **Create new project**，等它跑好（約 1–2 分鐘）。
-3. 左側選 **SQL Editor** → **New query** → 把下面整段貼上 → 按 **Run**：
+> 2026-12 起改用 Google 試算表（原本的 Supabase 免費專案放著不用會被暫停）。紀錄會存在你自己的雲端硬碟，打開試算表就看得到。
 
-   ```sql
-   create table if not exists sessions (
-     id uuid primary key default gen_random_uuid(),
-     year int,
-     date text,
-     full_date text,
-     content text,
-     volume numeric,
-     created_at timestamptz default now()
-   );
-   alter table sessions enable row level security;
-   create policy "anon read"   on sessions for select using (true);
-   create policy "anon insert" on sessions for insert with check (true);
-   create policy "anon delete" on sessions for delete using (true);
-   ```
-   看到 **Success. No rows returned** 就成功了。
+1. 到 Google 雲端硬碟 → **新增 → Google 試算表**，命名例如「怪獸訓練紀錄（App 雲端資料）」。
+2. 在試算表上方選 **擴充功能 → Apps Script**，把編輯器裡原本的內容全部刪掉，貼上 `gas/Code.gs` 整份 → 按 💾 儲存。
+3. 右上 **部署 → 新增部署作業** → 齒輪選 **網頁應用程式**：
+   - 執行身分：**我**
+   - 誰可以存取：**任何人**
+   - 按 **部署** → 依畫面授權（會出現「Google 尚未驗證這個應用程式」，按「進階 → 前往（不安全）」；這是你自己寫的程式，只會存取這一份試算表）。
+4. 複製出現的 **網頁應用程式網址**（`https://script.google.com/macros/s/…/exec`）。
 
-4. 左側選 **Project Settings（齒輪）→ API**，複製這兩個值：
-   - **Project URL**（例：`https://abcdefgh.supabase.co`）
-   - **anon public** 那把 key（很長一串，開頭通常是 `eyJ...`）
+> 之後改版 `Code.gs`：**部署 → 管理部署作業 → 編輯（鉛筆）→ 版本選「新版本」→ 部署**，網址才不會變。
 
 ---
 
-## ✅ 步驟 2：把兩個值填進 `config.js`
-
-用記事本／文字編輯器打開 `config.js`，把剛剛複製的兩個值貼進去：
+## ✅ 步驟 2：把網址填進 `config.js`，設定同步密碼
 
 ```js
 window.MONSTER_CONFIG = {
-  SUPABASE_URL: "https://abcdefgh.supabase.co",
-  SUPABASE_ANON_KEY: "eyJhbGciOiJI....(你的 anon key)"
+  GAS_URL: "https://script.google.com/macros/s/……/exec"
 };
 ```
 
-存檔即可。下次打開 App，右上角會從「本機模式」變成綠燈「已同步」。
-
----
+上線後打開 App，點右上角的狀態燈，輸入一組**同步密碼**（至少 4 個字）：
+- **第一次輸入的就會成為密碼**，請自己記好；其他裝置第一次同步時輸入同一組密碼即可。
+- 密碼只存在各台裝置和試算表程式（存的是加密後的雜湊），不會寫在網站裡。
+- 忘記密碼：Apps Script 編輯器 → ⚙️ 專案設定 → 指令碼屬性，刪掉 `PASS_HASH`、`PASS_SALT`，下次輸入的就是新密碼。
+- 密碼連錯 10 次會鎖 15 分鐘。
 
 ## ✅ 步驟 3：放上網路，取得固定網址（讓所有裝置都能開）
 
@@ -109,11 +91,10 @@ window.MONSTER_CONFIG = {
 
 ## 🔒 關於隱私（請看一下）
 
-這是公開網站，`config.js` 裡的金鑰**任何打開網站的人都看得到**（GitHub repo 也是公開的）。
-在目前「不用登入」的設定下，知道金鑰的人理論上可以讀取、新增或刪除雲端紀錄。
-
-- App 已會**檢查雲端資料格式並跳脫顯示內容**，就算有人寫入惡意內容，也不會在你的裝置上執行。
-- 但要真正做到「只有我能看、能改」，需要加上 Supabase 帳號登入（Auth）並依使用者隔離資料——需要時再跟我說，我可以幫你升級。
+- 紀錄存在你自己 Google 雲端硬碟的試算表裡；試算表沒有分享給別人就只有你看得到。
+- 網站和程式網址是公開的，雲端資料靠**同步密碼**保護：沒有密碼的人讀不到、也寫不進去。
+- App 會**檢查雲端資料格式並跳脫顯示內容**，就算試算表被改成奇怪的內容，也不會在你的裝置上執行。
+- 試算表可以看，但建議不要手動改（改壞格式的那一列 App 會略過）。
 - 建議定期用「匯出 JSON」備份。
 
 ---
@@ -125,17 +106,9 @@ window.MONSTER_CONFIG = {
 
 ---
 
-## 💤 雲端保活（避免 Supabase 免費專案被暫停）
+## 💤 不會再被暫停
 
-Supabase 免費專案**連續 7 天沒有使用就會自動暫停**（2026-10-22 發生過一次）。暫停時 App 會顯示「同步失敗（暫用本機資料）」，資料不會掉，但要到 Supabase dashboard 按 **Resume project**（約 2 分鐘恢復）。
-
-為了不再發生，repo 裡有 GitHub Actions 工作流程 `.github/workflows/keepalive.yml`：
-
-- **每 3 天**（台灣時間約 11:17）自動向資料庫查 1 筆紀錄（只讀，不改資料）。網址與金鑰直接讀 `config.js`，換金鑰不用改它。
-- GitHub 規定 repo **60 天沒動靜會停用排程**；工作流程每次跑完會呼叫 GitHub API 重新啟用自己（不產生 commit、不會讓網站重新部署）。
-- 想手動跑一次：GitHub repo → **Actions** → 左側 **Supabase keepalive** → **Run workflow**。
-- **如果哪天收到 GitHub「Run failed: Supabase keepalive」的通知信**：代表資料庫沒回應（多半是已被暫停），請登入 Supabase dashboard 按 Resume project，再手動跑一次確認變綠。
-- 萬一收到「scheduled workflow will be disabled」的通知信，到上面同一頁按 Enable workflow 即可。
+Google 試算表和 Apps Script 放著不用也不會被暫停，所以原本為 Supabase 設的「保活」排程已經不需要。
 
 ---
 
@@ -147,4 +120,4 @@ Supabase 免費專案**連續 7 天沒有使用就會自動暫停**（2026-10-22
 python3 tests/run_tests.py
 ```
 
-用 macOS 內建的 JavaScript 引擎直接執行 `index.html` 裡的程式，涵蓋訓練量計算、日期／批次貼上解析、CSV／JSON 匯入匯出、安全性檢查，以及用「假雲端」模擬的同步情境（離線新增、離線刪除、另一台裝置刪除、同時操作不重複…）。**不會連到真正的雲端資料庫。**
+用 macOS 內建的 JavaScript 引擎直接執行 `index.html` 裡的程式，涵蓋訓練量計算、日期／批次貼上解析、CSV／JSON 匯入匯出、安全性檢查、動作分析，以及同步情境（離線新增、離線刪除、另一台裝置刪除、同時操作不重複、密碼錯誤、從 Supabase 搬家…）。同步測試直接執行 `gas/Code.gs` 的邏輯，但資料放在記憶體裡，**不會連到真正的雲端。**
