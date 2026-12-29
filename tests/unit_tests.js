@@ -141,6 +141,23 @@ T('上次紀錄拆解：5*3 60 92 92 → 次數 5、組數 3、重量 60 92 92�
             [{reps:'5',sets:'3',wts:'60 92 92'},{reps:'20',sets:'',wts:''},null]);
 });
 
+T('動作下拉選單：最上面是最近做過的，其餘依模式分組、只出現一次的不列',function(){
+  resetLocal();__exHist=null;
+  var html=buildExNameOptions();
+  var groups=html.match(/<optgroup label="[^"]+"/g).map(function(s){return s.slice(17,-1);});
+  var recent=html.split('</optgroup>')[0];
+  var pushGrp=html.slice(html.indexOf('<optgroup label="推">'));pushGrp=pushGrp.slice(0,pushGrp.indexOf('</optgroup>'));
+  var once=Object.keys(exHistory()).filter(function(n){return exHistory()[n].n===1&&recent.indexOf('>'+n+'<')<0;});
+  var leaked=once.filter(function(n){return html.indexOf('value="'+escapeHTML(n)+'"')>=0;});
+  return (groups[0]==='🕘 最近做過'&&recent.indexOf('>跨步上下翹腳尖伸展<')>0&&pushGrp.indexOf('>肩推<')>0&&groups.indexOf('拉')>0&&!leaked.length)?true:JSON.stringify({groups:groups,leaked:leaked.slice(0,5)});
+});
+T('動作下拉選單：名稱會跳脫，不會插入 HTML',function(){
+  resetLocal();__exHist=null;
+  saveLocal([{year:2027,date:'1/1',full_date:'2027/01/01',content:'<b>x</b>"划船 5*3 10',volume:150}]);
+  var html=buildExNameOptions();resetLocal();__exHist=null;
+  return html.indexOf('<b>')<0&&html.indexOf('&lt;b&gt;')>0?true:'沒有跳脫';
+});
+
 /* ───────── 動作分析 ───────── */
 T('動作名稱：去掉數字、備註與負重器材，「槓鈴肩推」「肩推槓鈴」視為同一個',function(){
   return eq([exName('肩推槓鈴8*3 25 30'),exName('槓鈴肩推 5*3 30'),exName('傳統硬舉槓鈴5*3 60（背打直'),exName('六角槓硬舉 5*3 100'),exName('30 *5 40*5')],
