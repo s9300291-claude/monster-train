@@ -68,6 +68,9 @@ def static_checks(html, sw):
     in_sw = [u for u, _ in cdn if u not in sw]
     check("sw.js 快取清單與 index.html 的函式庫網址一致", not in_sw, "sw.js 沒有：" + ", ".join(in_sw))
     check("sw.js 有版本號（改版時會清掉舊快取）", re.search(r"const VERSION = 'v\d+'", sw), "找不到 VERSION")
+    check("已不再載入 Supabase（改用 Google 試算表）", "supabase" not in html.split("<style>")[0].lower() and "supabase-js" not in sw, "還有 supabase 函式庫")
+    cfg = open(os.path.join(APP, "config.js"), encoding="utf-8").read()
+    check("config.js 只放網址、沒有寫死密碼", "pass" not in cfg.split("window.MONSTER_CONFIG")[1].lower(), "config.js 出現 pass")
     return results
 
 
@@ -75,6 +78,7 @@ def main():
     html = open(os.path.join(APP, "index.html"), encoding="utf-8").read()
     sw = open(os.path.join(APP, "sw.js"), encoding="utf-8").read()
     tests = open(os.path.join(HERE, "unit_tests.js"), encoding="utf-8").read()
+    gas = open(os.path.join(APP, "gas", "Code.gs"), encoding="utf-8").read()
 
     sw_check = "try{new Function(%s);__swOK=true;}catch(e){__swOK=String(e);}" % json.dumps(sw)
     bundle = "\n".join([
@@ -82,6 +86,8 @@ def main():
         "var __BAKED=%s;" % json.dumps(baked_numbers(html), ensure_ascii=False),
         "var __swOK=false;" + sw_check,
         main_script(html),
+        # 伺服器（Apps Script）程式包在函式裡，避免和 App 的全域名稱互相覆蓋；測試透過 GAS.* 呼叫
+        "var GAS=(function(){\n%s\nreturn {handle_:handle_,DEPS:DEPS,cleanRow_:cleanRow_,MAX_FAILS:MAX_FAILS};})();" % gas,
         tests.replace("var __R=[];", "var __R=[];__R.push({name:'sw.js 語法正確',ok:__swOK===true,detail:String(__swOK)});", 1),
     ])
 

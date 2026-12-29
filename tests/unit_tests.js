@@ -199,39 +199,98 @@ T('動作分析：動作名稱是「constructor」之類也不會出錯',functio
   return eq([A.lines,A.names['constructor'].n,A.names['__proto__'].n],[2,1,1]);
 });
 
-/* ───────── 雲端同步（假 Supabase） ───────── */
-function MockDB(){this.rows=[];this.seq=0;this.failInsert=false;this.failDelete=false;this.failSelect=false;this.calls={select:0,insert:0,delete:0};}
-MockDB.prototype.client=function(){var db=this;return {from:function(){return new MQ(db);}};};
-function MQ(db){this.db=db;this.op='select';this.f=[];this.rng=null;this.payload=null;}
-MQ.prototype.select=function(){return this;};
-MQ.prototype.order=function(){return this;};
-MQ.prototype.range=function(a,b){this.rng=[a,b];return this;};
-MQ.prototype.insert=function(p){this.op='insert';this.payload=p;return this;};
-MQ.prototype.delete=function(){this.op='delete';return this;};
-MQ.prototype.eq=function(k,v){this.f.push([k,v]);return this;};
-MQ.prototype.then=function(ok,ng){var self=this;return Promise.resolve().then(function(){return self.run();}).then(ok,ng);};
-MQ.prototype.run=function(){
-  var db=this.db,f=this.f;db.calls[this.op]++;
-  if(this.op==='select'){if(db.failSelect)return {data:null,error:{message:'離線'}};
-    var rows=db.rows.slice().sort(function(a,b){return a.id<b.id?-1:1;});if(this.rng)rows=rows.slice(this.rng[0],this.rng[1]+1);
-    return {data:JSON.parse(JSON.stringify(rows)),error:null};}
-  if(this.op==='insert'){if(db.failInsert)return {data:null,error:{message:'離線'}};
-    var out=this.payload.map(function(p){var r=JSON.parse(JSON.stringify(p));r.id='id'+String(++db.seq).padStart(6,'0');db.rows.push(r);return r;});
-    return {data:JSON.parse(JSON.stringify(out)),error:null};}
-  if(this.op==='delete'){if(db.failDelete)return {data:null,error:{message:'離線'}};
-    db.rows=db.rows.filter(function(r){return !f.every(function(x){return r[x[0]]===x[1];});});return {data:null,error:null};}
-};
+/* ───────── 雲端同步（假雲端＝真的 gas/Code.gs 邏輯＋記憶體裡的試算表） ───────── */
+var __hashN=0;
+GAS.DEPS.hash=function(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return 'h'+h;};
+GAS.DEPS.uuid=function(){return 'id'+String(++__hashN).padStart(6,'0');};
+GAS.DEPS.now=function(){return __fakeNow;};
+var __fakeNow=1e12;
+function MockDB(){
+  var db=this;this.rows=[];this.props={};this.failInsert=false;this.failDelete=false;this.failSelect=false;
+  this.calls={list:0,insert:0,delete:0,ping:0};
+  this.store={
+    rows:function(){return db.rows.map(function(r,i){var o=JSON.parse(JSON.stringify(r));o._i=i;return o;});},
+    append:function(list){list.forEach(function(r){db.rows.push(JSON.parse(JSON.stringify(r)));});},
+    removeIdx:function(idx){var s={};idx.forEach(function(i){s[i]=1;});db.rows=db.rows.filter(function(r,i){return !s[i];});}
+  };
+  this.propStore={get:function(k){return k in db.props?db.props[k]:null;},set:function(k,v){db.props[k]=String(v);}};
+}
+/* 假的 fetch：走 App 真正的 cloudApi → 伺服器真正的 handle_ */
+function installFetch(db){
+  fetch=function(url,opt){
+    return Promise.resolve().then(function(){
+      var body=JSON.parse(opt.body);
+      db.calls[body.action]=(db.calls[body.action]||0)+1;
+      if((body.action==='list'&&db.failSelect)||(body.action==='insert'&&db.failInsert)||(body.action==='delete'&&db.failDelete))throw new TypeError('Failed to fetch');
+      var j=GAS.handle_(body,db.store,db.propStore);
+      return {ok:true,status:200,json:function(){return Promise.resolve(JSON.parse(JSON.stringify(j)));}};
+    });
+  };
+}
+var GAS_URL_OK='https://script.google.com/macros/s/AKfycbTEST_123-abc/exec';
 function rec(fd,c){var p=fd.split('/');return {year:+p[0],date:(+p[1])+'/'+(+p[2]),full_date:fd,content:c,volume:sessionVolumeJS(c)};}
 function countKey(db,r){return db.rows.filter(function(x){return recKey(x)===recKey(r);}).length;}
-function useMock(){var db=new MockDB();SB=db.client();CLOUD_ON=true;window.MONSTER_CONFIG={SUPABASE_URL:'https://mock.supabase.co',SUPABASE_ANON_KEY:'k'};resetLocal();return db;}
+function useMock(){
+  var db=new MockDB();installFetch(db);CLOUD_ON=true;
+  window.MONSTER_CONFIG={GAS_URL:GAS_URL_OK};resetLocal();
+  localStorage.setItem(BACKEND_KEY,'gas:'+GAS_URL_OK);
+  localStorage.setItem(PASS_KEY,'monster1');
+  return db;
+}
+var __syncLog=[];var __origSetSync=setSync;setSync=function(s,t){__syncLog.push(s+':'+t);};
+
+T('雲端網址檢查：只接受 Apps Script 網頁應用程式網址',function(){
+  var f=function(u){window.MONSTER_CONFIG={GAS_URL:u};return cloudConfigured();};
+  var r=[f(GAS_URL_OK),f(''),f('https://evil.example.com/exec'),f('https://script.google.com/macros/s/abc/dev'),f('http://script.google.com/macros/s/abc/exec')];
+  window.MONSTER_CONFIG={};return eq(r,[true,false,false,false,false]);
+});
+T('伺服器：第一次帶的密碼成為密碼（只存雜湊）、之後錯的密碼被拒絕、ping 不用密碼',function(){
+  var db=new MockDB(),H=function(o){return GAS.handle_(o,db.store,db.propStore);};
+  var r=[H({action:'ping'}).hasPass,H({action:'list',pass:'abc'}).error,H({action:'list',pass:'monster1'}).rows.length,
+         H({action:'ping'}).hasPass,H({action:'list',pass:'wrong1'}).error,H({action:'list',pass:'monster1'}).error];
+  var stored=JSON.stringify(db.props).indexOf('monster1')>=0;
+  return eq([r,stored],[[false,'PASS_TOO_SHORT',0,true,'BAD_PASS',undefined],false]);
+});
+T('伺服器：密碼連錯 10 次鎖 15 分鐘，時間到才解鎖',function(){
+  var db=new MockDB(),H=function(o){return GAS.handle_(o,db.store,db.propStore);};
+  H({action:'list',pass:'monster1'});
+  for(var i=0;i<GAS.MAX_FAILS;i++)H({action:'list',pass:'guess'+i});
+  var locked=H({action:'list',pass:'monster1'}).error;
+  __fakeNow+=16*60*1000;var after=H({action:'list',pass:'monster1'}).error;__fakeNow=1e12;
+  return eq([locked,after],['LOCKED',undefined]);
+});
+T('伺服器：新增會檢查格式、同一天同內容不重複寫、刪除只刪指定的',function(){
+  var db=new MockDB(),H=function(o){o.pass='monster1';return GAS.handle_(o,db.store,db.propStore);};
+  var a=rec('2027/01/05','A 5*3 50'),b=rec('2027/01/06','B 5*3 50');
+  var r1=H({action:'insert',rows:[a,a,b,{full_date:'2027/02/30',content:'x'},{full_date:'2027/01/07',content:''},{full_date:'壞',content:'y'}]}).rows;
+  var r2=H({action:'insert',rows:[a]}).rows;
+  var d=H({action:'delete',items:[{full_date:a.full_date,content:a.content},{full_date:'2030/01/01',content:'沒有'}]}).done;
+  return eq([r1.length,db.rows.length===1||db.rows.length,r2[0].id===r1[0].id,d.length,db.rows.map(function(x){return x.full_date;})],
+            [3,true,true,2,['2027/01/06']]);
+});
+T('伺服器：訓練量不是數字或超出範圍時存 0、日期欄由 full_date 重建',function(){
+  return eq([GAS.cleanRow_({full_date:'2027/03/04',content:'x',volume:'abc',date:'<b>'}),GAS.cleanRow_({full_date:'2027/03/04',content:'x',volume:5e9}).volume],
+            [{year:2027,date:'3/4',full_date:'2027/03/04',content:'x',volume:0},0]);
+});
+T('換雲端：本機紀錄全部改成未同步（下次同步會上傳到新雲端），同一個雲端不重複處理',function(){
+  resetLocal();localStorage.removeItem(BACKEND_KEY);
+  saveLocal([{year:2027,date:'1/1',full_date:'2027/01/01',content:'A',volume:0,_synced:true,_id:'old1'}]);
+  saveJSON(TOMB_KEY,[{full_date:'2026/01/01',content:'舊'}]);
+  window.MONSTER_CONFIG={GAS_URL:GAS_URL_OK};migrateBackend();
+  var a=loadLocal()[0],t=loadJSON(TOMB_KEY).length;
+  saveLocal([{year:2027,date:'1/1',full_date:'2027/01/01',content:'A',volume:0,_synced:true,_id:'new1'}]);migrateBackend();
+  var b=loadLocal()[0];resetLocal();
+  return eq([a._synced,'_id' in a,t,b._synced,b._id],[false,false,0,true,'new1']);
+});
 
 (async function(){
   await AT('雲端拉取：合併雲端資料、丟棄格式錯誤列、略過與歷史重複',async function(){
     var db=useMock();
-    db.rows.push({id:'id000001',year:2027,date:'1/5',full_date:'2027/01/05',content:'A 5*3 50',volume:750});
-    db.rows.push({id:'id000002',year:2027,date:'<img src=x onerror=alert(1)>',full_date:'2027/01/06',content:'<script>x</script> B 5*3 50',volume:750});
-    db.rows.push({id:'id000003',full_date:'壞資料',content:'x'});
-    db.rows.push(Object.assign({id:'id000004'},ALL_SESSIONS[0]));db.seq=4;
+    /* 直接放進試算表的資料（等同有人手動改試算表）：App 端仍要再檢查一次 */
+    db.rows.push({id:'id900001',year:2027,date:'1/5',full_date:'2027/01/05',content:'A 5*3 50',volume:750});
+    db.rows.push({id:'id900002',year:2027,date:'<img src=x onerror=alert(1)>',full_date:'2027/01/06',content:'<script>x</script> B 5*3 50',volume:750});
+    db.rows.push({id:'id900003',full_date:'壞資料',content:'x'});
+    db.rows.push(Object.assign({id:'id900004'},ALL_SESSIONS[0]));
     await cloudPull();
     var c=loadLocal().map(function(r){return [r.full_date,r.date,r._synced];}).sort();
     return eq(c,[['2027/01/05','1/5',true],['2027/01/06','1/6',true]]);
@@ -281,17 +340,32 @@ function useMock(){var db=new MockDB();SB=db.client();CLOUD_ON=true;window.MONST
     return eq([countKey(db,a),countKey(db,b)],[1,1]);
   });
   await AT('連點同步：多次觸發只排一次拉取',async function(){
-    var db=useMock();cloudPull();cloudPull();cloudPull();await __cloudQ;return eq(db.calls.select,1);
+    var db=useMock();cloudPull();cloudPull();cloudPull();await __cloudQ;return eq(db.calls.list,1);
   });
-  await AT('雲端超過 1000 筆時分頁抓完整',async function(){
-    var db=useMock();for(var i=0;i<2500;i++)db.rows.push({id:'id'+String(i+1).padStart(6,'0'),full_date:'2028/01/01',content:'R'+i,volume:0});
-    db.seq=2500;var rows=await fetchAllRows();return eq([rows.length,db.calls.select],[2500,3]);
+  await AT('沒有輸入同步密碼：不連雲端、狀態燈提示輸入密碼，本機照常可用',async function(){
+    var db=useMock();localStorage.removeItem(PASS_KEY);__syncLog=[];
+    persistRecords([rec('2027/09/01','A 5*3 50')]);await __cloudQ;await cloudPull();
+    return eq([db.calls.list+db.calls.insert,loadLocal().length,__syncLog[__syncLog.length-1]],[0,1,'err:點這裡輸入同步密碼']);
+  });
+  await AT('密碼錯誤：清掉這台裝置存的密碼並提示重新輸入，資料留在本機',async function(){
+    var db=useMock();GAS.handle_({action:'list',pass:'right-pass'},db.store,db.propStore);   /* 雲端已設成別的密碼 */
+    __syncLog=[];persistRecords([rec('2027/09/02','A 5*3 50')]);await __cloudQ;
+    return eq([getSyncPass(),db.rows.length,loadLocal()[0]._synced,__syncLog[__syncLog.length-1]],['',0,false,'err:密碼不對，點這裡重新輸入']);
+  });
+  await AT('從 Supabase 換過來：舊的已同步紀錄會整批上傳到試算表，兩台裝置都上傳也不重複',async function(){
+    var db=useMock();localStorage.removeItem(BACKEND_KEY);
+    var old=[rec('2026/06/06','A 5*3 50'),rec('2026/06/13','B 5*3 50')].map(function(r){r._synced=true;r._id='sb-uuid';return r;});
+    saveLocal(old);cloudInit();await cloudPull();
+    var first=[db.rows.length,loadLocal().every(function(r){return r._synced&&r._id!=='sb-uuid';})];
+    localStorage.removeItem(BACKEND_KEY);saveLocal(old);cloudInit();await cloudPull();   /* 第二台裝置 */
+    return eq([first,db.rows.length],[[2,true],2]);
   });
   await AT('雲端讀取失敗時保留本機資料，不拋出例外',async function(){
     var db=useMock();persistRecords([rec('2027/08/01','A 5*3 50')]);await __cloudQ;db.failSelect=true;
     await cloudPull();return eq(loadLocal().length,1);
   });
 
+  setSync=__origSetSync;
   /* 寫出結果 */
   ObjC.import('Foundation');
   var out=$.NSProcessInfo.processInfo.environment.objectForKey('MONSTER_TEST_OUT').js;
