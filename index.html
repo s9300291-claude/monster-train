@@ -688,8 +688,9 @@ function switchModalTab(name,el){
 }
 function initYrSelect(){
   var sel=document.getElementById('parsedYear');
-  if(sel.options.length>0)return;
   var cur=new Date().getFullYear();
+  if(sel.options.length&&+sel.options[0].value===cur)return;
+  sel.innerHTML='';   /* App 沒關、跨了年：重建選單 */
   for(var y=cur;y>=2021;y--){
     var opt=document.createElement('option');opt.value=y;opt.textContent=y+'年';
     sel.appendChild(opt);
@@ -925,7 +926,7 @@ function saveNewSession(){
     full_date:yr+'/'+String(mo).padStart(2,'0')+'/'+String(dy).padStart(2,'0'),
     content:c,volume:isStructuredMode()?getStructuredVolume():sessionVolumeJS(c)};
   if(isDuplicate(s)){alert('這一天已有相同內容的紀錄了');return;}
-  persistRecords([s]);
+  if(!persistRecords([s]))return;
   closeAddModal();
   showToast('✅ 已儲存 '+s.full_date+'，訓練量 '+s.volume.toLocaleString()+' kg');
 }
@@ -1039,7 +1040,10 @@ function yearStats(){
   return st;
 }
 function refreshCounts(){
-  var st=yearStats(),years=Object.keys(st).sort(),total=0,maxN=0;
+  var st=yearStats();
+  /* 某一年的紀錄全刪光時，已經長出來的年份也要歸零，不能停在舊數字 */
+  document.querySelectorAll('.yr-tab').forEach(function(t){var y=t.getAttribute('data-yr');if(!st[y])st[y]={n:0,vol:0,max:0,min:Infinity};});
+  var years=Object.keys(st).sort(),total=0,maxN=0;
   years.forEach(function(y){total+=st[y].n;if(st[y].n>maxN)maxN=st[y].n;});
   var fmt=function(n){return Math.round(n).toLocaleString();};
   /* 頁首統計 */
@@ -1048,7 +1052,7 @@ function refreshCounts(){
     var byLabel={};
     stats.querySelectorAll('.st').forEach(function(el){var l=el.querySelector('.st-l');if(l)byLabel[l.textContent.trim()]=el.querySelector('.st-n');});
     if(byLabel['次訓練'])byLabel['次訓練'].textContent=total;
-    if(byLabel['年'])byLabel['年'].textContent=years.length;
+    if(byLabel['年'])byLabel['年'].textContent=years.filter(function(y){return st[y].n>0;}).length;
     years.forEach(function(y){
       if(!byLabel[y]){
         var d=document.createElement('div');d.className='st';
@@ -1085,7 +1089,17 @@ function refreshCounts(){
   });
   __exHist=null;__exOptsHTML=null;
   if(__analysisOpen)renderAnalysis();
-  /* 訓練量頁的年度統計卡 */
+  /* 訓練量頁的年度統計卡（新的一年沒有卡片就補一張） */
+  var vg=document.querySelector('.vs-grid'),hasCard={};
+  document.querySelectorAll('.vs-card .vs-yr').forEach(function(e){hasCard[e.textContent.trim()]=1;});
+  if(vg)years.forEach(function(y){
+    if(hasCard[y])return;
+    var col=YEAR_COLORS_MAP[y]||'#7da0ff',d=document.createElement('div');
+    d.className='vs-card';d.style.borderTop='3px solid '+col;
+    d.innerHTML='<div class="vs-yr" style="color:'+col+'">'+y+'</div>'+['年度總量','訓練次數','次均量','單次最高','單次最低'].map(function(l){
+      return '<div class="vs-row"><span class="vs-lbl">'+l+'</span><span class="vs-val">—</span></div>';}).join('');
+    vg.appendChild(d);
+  });
   document.querySelectorAll('.vs-card').forEach(function(c){
     var yEl=c.querySelector('.vs-yr'),y=yEl&&yEl.textContent.trim(),o=st[y];if(!o)return;
     c.querySelectorAll('.vs-row').forEach(function(r){
@@ -1094,8 +1108,8 @@ function refreshCounts(){
         case '年度總量':v.textContent=fmt(o.vol)+' kg';break;
         case '訓練次數':v.textContent=o.n+' 次';break;
         case '次均量':v.textContent=fmt(o.n?o.vol/o.n:0)+' kg';break;
-        case '單次最高':if(o.max>0)v.textContent=fmt(o.max)+' kg';break;
-        case '單次最低':if(o.min<Infinity)v.textContent=fmt(o.min)+' kg';break;
+        case '單次最高':v.textContent=o.max>0?fmt(o.max)+' kg':'—';break;
+        case '單次最低':v.textContent=o.min<Infinity?fmt(o.min)+' kg':'—';break;
       }
     });
   });
@@ -1214,7 +1228,9 @@ function persistRecords(list){
     cache.push(r);added.push(r);
   });
   if(!added.length)return 0;
-  saveLocal(cache);
+  if(!saveLocal(cache)){alert('⚠ 這台裝置的儲存空間寫不進去，紀錄沒有存到。請先複製內容，清出空間後再試。');return 0;}
+  var back={};added.forEach(function(r){back[recKey(r)]=1;});   /* 刪掉又加回來：取消還沒送出的刪除 */
+  var tb=loadJSON(TOMB_KEY);if(tb.some(function(x){return back[recKey(x)];}))saveJSON(TOMB_KEY,tb.filter(function(x){return !back[recKey(x)];}));
   added.forEach(injectCard);
   recomputeDerived();refreshCounts();updateLocalCount();
   cloudPushBatch(added);
@@ -1365,7 +1381,7 @@ async function cloudApi(action,payload){
 }
 function syncErrText(e,fallback){
   if(e&&e.needPass)return e.code==='BAD_PASS'?'密碼不對，點這裡重新輸入':e.code==='PASS_TOO_SHORT'?'密碼至少 4 個字，點這裡重新輸入':'點這裡輸入同步密碼';
-  if(e&&e.locked)return e.message;
+  if(e&&(e.locked||e.show))return e.message;
   return fallback;
 }
 /* 雲端資料列 → 安全的紀錄物件；格式不符回傳 null */
@@ -1390,12 +1406,17 @@ async function fetchAllRows(){
 /* 上傳多筆（一次呼叫），成功後標記已同步（須在佇列內呼叫） */
 async function pushRecs(recs){
   if(!recs.length)return;
-  var j=await cloudApi('insert',{rows:recs.map(publicRec)});
-  var ids={};(j.rows||[]).forEach(function(r){ids[recKey(r)]=r.id;});
+  var ids={};
+  for(var i=0;i<recs.length;i+=500){   /* 伺服器一次最多收 500 筆（MAX_BATCH） */
+    var j=await cloudApi('insert',{rows:recs.slice(i,i+500).map(publicRec)});
+    (j.rows||[]).forEach(function(r){ids[recKey(r)]=r.id;});
+  }
   var cache=loadLocal();
   cache.forEach(function(r){var k=recKey(r);if(k in ids){r._synced=true;r._id=ids[k];}});
   saveLocal(cache);
   Object.keys(ids).forEach(markSyncedCard);
+  var miss=recs.filter(function(r){return !(recKey(r) in ids);});
+  if(miss.length){var e=new Error('有 '+miss.length+' 筆雲端不收（'+miss[0].full_date+' 內容太長？）');e.show=true;throw e;}
 }
 function cloudPushBatch(list){
   if(!CLOUD_ON||!list.length)return;
@@ -1447,8 +1468,11 @@ function cloudPull(){
       /* 其他裝置刪除的紀錄：本機標記已同步、雲端卻已不存在 → 本機也移除
          （安全閥：雲端整個是空的但本機有多筆已同步資料時，視為設定／連線異常，不刪） */
       var syncedN=cache.filter(function(r){return r._synced;}).length;
+      var goneN=cache.filter(function(r){return r._synced&&!rowKeys[recKey(r)];}).length;
       var removed=[];
-      if(!(raw.length===0&&syncedN>=5)){
+      if(goneN>=5&&goneN>syncedN/2){   /* 雲端一次少掉過半（分頁被改名、清空）→ 不刪，改成未同步、整批補傳 */
+        cache.forEach(function(r){if(r._synced&&!rowKeys[recKey(r)]){r._synced=false;delete r._id;}});changed=true;
+      }else{
         cache=cache.filter(function(r){var k=recKey(r);if(r._synced&&!rowKeys[k]){removed.push(k);return false;}return true;});
       }
       if(removed.length)changed=true;
@@ -1541,8 +1565,9 @@ function importFromFile(input){
 var __bulkParsed=[];
 function openBulkModal(){
   var sel=document.getElementById('bulkYear');
-  if(sel && !sel.options.length){
-    var cur=new Date().getFullYear();
+  var cur=new Date().getFullYear();
+  if(sel && !(sel.options.length&&+sel.options[0].value===cur)){
+    sel.innerHTML='';
     for(var y=cur;y>=2021;y--){var o=document.createElement('option');o.value=y;o.textContent=y+' 年';sel.appendChild(o);}
     sel.value=cur;
   }
@@ -1613,6 +1638,7 @@ function previewBulk(){
 function confirmBulkImport(){
   if(!__bulkParsed.length){alert('沒有偵測到紀錄');return;}
   var total=__bulkParsed.length,added=persistRecords(__bulkParsed);
+  if(!added)return;
   closeBulkModal();
   showToast('📋 批次匯入完成：新增 '+added+' 筆，略過 '+(total-added)+' 筆重複');
 }

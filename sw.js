@@ -3,7 +3,7 @@
    - 其他靜態檔（圖示、函式庫）：快取優先，背景更新
    - 雲端資料（Google Apps Script）：一律不經快取
    改版時把 VERSION 加 1，舊快取會自動清掉。 */
-const VERSION = 'v5';
+const VERSION = 'v6';
 const CACHE = 'monster-train-' + VERSION;
 const SHELL = [
   './',
